@@ -1,0 +1,193 @@
+package com.wealth.ai.service;
+
+import com.wealth.ai.dto.QueryApiDtos.SqlApiRequest;
+import com.wealth.ai.security.SqlSecurityValidator;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+@Service
+public class WealthSqlMcpService {
+
+    private static final Logger log = LoggerFactory.getLogger(WealthSqlMcpService.class);
+
+    private final ChatClient chatClient;
+    private final VectorStore vectorStore;
+    private final WebClient externalQueryWebClient;
+    private final SqlSecurityValidator sqlValidator;
+    private final String queryEndpoint;
+    private final Duration timeout;
+
+    public WealthSqlMcpService(
+            ChatClient.Builder chatClientBuilder,
+            VectorStore vectorStore,
+            WebClient externalQueryWebClient,
+            SqlSecurityValidator sqlValidator,
+            @Value("${external.query-api.endpoint}") String queryEndpoint,
+            @Value("${external.query-api.timeout-seconds:15}") long timeoutSeconds) {
+        this.chatClient = chatClientBuilder.build();
+        this.vectorStore = vectorStore;
+        this.externalQueryWebClient = externalQueryWebClient;
+        this.sqlValidator = sqlValidator;
+        this.queryEndpoint = queryEndpoint;
+        this.timeout = Duration.ofSeconds(timeoutSeconds);
+    }
+
+    @Tool(
+        name = "generate_client_sql",
+        description = "Translates a Financial Advisor's natural language question into a read-only SQL query using indexed schema metadata and categorical domain values."
+    )
+    public String generateClientSql(
+            @ToolParam(description = "The natural language question from the advisor, e.g., 'Find clients with >40% in AAPL'") String naturalLanguageQuestion,
+            @ToolParam(description = "Optional Financial Advisor ID to filter results", required = false) String faId) {
+
+        List<Document> relevantDocs = vectorStore.similaritySearch(
+            SearchRequest.builder()
+                .query(naturalLanguageQuestion)
+                .topK(3)
+                .build()
+        );
+
+        String retrievedContext = relevantDocs.stream()
+            .map(Document::getText)
+            .collect(Collectors.joining("\n---\n"));
+
+        String faFilterRule = (faId != null && !faId.isBlank())
+            ? "4. Filter results strictly to fa_id = '" + faId.replace("'", "''") + "'."
+            : "4. Do not filter by fa_id unless requested in the user prompt.";
+
+        String systemPrompt = """
+            You are an expert Financial Data SQL Generator. Convert the user's question into a valid SQL query.
+
+            Use ONLY the tables, columns, and exact domain values provided below:
+            %s
+
+            Rules:
+            1. Output ONLY raw SQL. No markdown formatting, no backticks, no explanations.
+            2. Use exact domain values (e.g., 'BROKERAGE_CASH', 'ACTIVE').
+            3. For private equities or tickers like SpaceX, check both `ticker` and `security_name` using UPPER/LIKE.
+            %s
+            5. Generate ONLY read-only SELECT queries.
+            """.formatted(retrievedContext, faFilterRule);
+
+        String rawSql = chatClient.prompt()
+            .system(systemPrompt)
+            .user(naturalLanguageQuestion)
+            .call()
+            .content();
+
+        if (rawSql == null) {
+            return "ERROR: Failed to generate SQL query.";
+        }
+
+        return rawSql
+            .replaceAll("(?i)^```sql\\s*", "")
+            .replaceAll("\\s*```$", "")
+            .trim();
+    }
+
+    @Tool(
+        name = "fetch_data_via_api",
+        description = "Validates a read-only SELECT SQL query and sends it to the external wealth data API via reactive WebClient using the Authorization header from ToolContext."
+    )
+    public String fetchDataViaApi(
+            @ToolParam(description = "The read-only SELECT SQL query to send to the external API") String sqlQuery,
+            @ToolParam(description = "Optional Financial Advisor ID for API-level entitlement checks", required = false) String faId,
+            ToolContext toolContext) {
+
+        if (!sqlValidator.isSafeReadOnlySql(sqlQuery)) {
+            return "ERROR: Query rejected by security policy. Only single read-only SELECT queries are permitted.";
+        }
+
+        String authorizationHeader = extractAuthorizationFromToolContext(toolContext);
+        if (authorizationHeader == null) {
+            return "ERROR: Missing Authorization header in ToolContext.";
+        }
+
+        SqlApiRequest requestPayload = new SqlApiRequest(sqlQuery, faId, 50);
+
+        try {
+            return externalQueryWebClient.post()
+                .uri(queryEndpoint)
+                .header(HttpHeaders.AUTHORIZATION, authorizationHeader)
+                .bodyValue(requestPayload)
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, response ->
+                    response.bodyToMono(String.class)
+                        .flatMap(body -> Mono.error(new RuntimeException("External API Client Error (" + response.statusCode() + "): " + body)))
+                )
+                .onStatus(HttpStatusCode::is5xxServerError, response ->
+                    response.bodyToMono(String.class)
+                        .flatMap(body -> Mono.error(new RuntimeException("External API Server Error (" + response.statusCode() + "): " + body)))
+                )
+                .bodyToMono(String.class)
+                .timeout(timeout)
+                .block();
+        } catch (Exception e) {
+            log.error("Failed to fetch data from external API: {}", e.getMessage());
+            return "External API Execution Error: " + e.getMessage();
+        }
+    }
+
+    /**
+     * Extracts the Authorization header from Spring AI's ToolContext map
+     * (supporting direct keys like "Authorization" / "authorization" or nested header maps).
+     */
+    private String extractAuthorizationFromToolContext(ToolContext toolContext) {
+        if (toolContext == null || toolContext.getContext() == null) {
+            return null;
+        }
+
+        Map<String, Object> contextMap = toolContext.getContext();
+        String rawAuth = findAuthorizationValue(contextMap);
+
+        if (rawAuth == null || rawAuth.isBlank()) {
+            return null;
+        }
+
+        String trimmed = rawAuth.trim();
+        return trimmed.regionMatches(true, 0, "Bearer ", 0, 7)
+            ? trimmed
+            : "Bearer " + trimmed;
+    }
+
+    private String findAuthorizationValue(Map<?, ?> map) {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                continue;
+            }
+            String key = entry.getKey().toString();
+            Object value = entry.getValue();
+
+            if (key.equalsIgnoreCase(HttpHeaders.AUTHORIZATION) || key.equalsIgnoreCase("authorizationToken")) {
+                return value.toString();
+            }
+
+            // Check nested maps (e.g., if harness puts HTTP headers under a "headers" key)
+            if (value instanceof Map<?, ?> nestedMap) {
+                String nestedAuth = findAuthorizationValue(nestedMap);
+                if (nestedAuth != null) {
+                    return nestedAuth;
+                }
+            }
+        }
+        return null;
+    }
+}
