@@ -26,6 +26,6 @@ spring:
 
 external:
   query-api:
-    base-url: ${EXTERNAL_API_BASE_URL:https://example.com}
+    base-url: ${EXTERNAL_API_BASE_URL:https://api.internal-wealth.example.com}
     endpoint: ${EXTERNAL_API_ENDPOINT:/v1/data/query}
     timeout-seconds: 15
