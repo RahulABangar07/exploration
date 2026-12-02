@@ -1,0 +1,11 @@
+package com.wealth.ai;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class WealthMcpApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(WealthMcpApplication.class, args);
+    }
+}
