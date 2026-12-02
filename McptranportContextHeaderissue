@@ -1,0 +1,24 @@
+Hooks.enableAutomaticContextPropagation();
+
+
+import io.modelcontextprotocol.common.McpTransportContext;
+import io.modelcontextprotocol.server.McpTransportContextExtractor;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.reactive.function.server.ServerRequest;
+
+import java.util.Map;
+
+@Configuration
+public class McpReactiveContextConfig {
+
+    @Bean
+    public McpTransportContextExtractor<ServerRequest> mcpTransportContextExtractor() {
+        return request -> {
+            String authHeader = request.headers().firstHeader("Authorization");
+            return McpTransportContext.create(Map.of(
+                "Authorization", authHeader != null ? authHeader : ""
+            ));
+        };
+    }
+}
