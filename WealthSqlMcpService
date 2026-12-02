@@ -1,6 +1,7 @@
 package com.wealth.ai.service;
 
 import com.wealth.ai.dto.QueryApiDtos.SqlApiRequest;
+import com.wealth.ai.security.HttpHeaderTransportContextExtractor;
 import com.wealth.ai.security.SqlSecurityValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,7 +21,6 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -105,7 +105,7 @@ public class WealthSqlMcpService {
 
     @Tool(
         name = "fetch_data_via_api",
-        description = "Validates a read-only SELECT SQL query and sends it to the external wealth data API via reactive WebClient using the Authorization header from ToolContext."
+        description = "Validates a read-only SELECT SQL query and sends it to the external wealth data API via reactive WebClient using the bridged Authorization header in ToolContext."
     )
     public String fetchDataViaApi(
             @ToolParam(description = "The read-only SELECT SQL query to send to the external API") String sqlQuery,
@@ -116,7 +116,7 @@ public class WealthSqlMcpService {
             return "ERROR: Query rejected by security policy. Only single read-only SELECT queries are permitted.";
         }
 
-        String authorizationHeader = extractAuthorizationFromToolContext(toolContext);
+        String authorizationHeader = resolveAuthorizationHeader(toolContext);
         if (authorizationHeader == null) {
             return "ERROR: Missing Authorization header in ToolContext.";
         }
@@ -146,48 +146,23 @@ public class WealthSqlMcpService {
         }
     }
 
-    /**
-     * Extracts the Authorization header from Spring AI's ToolContext map
-     * (supporting direct keys like "Authorization" / "authorization" or nested header maps).
-     */
-    private String extractAuthorizationFromToolContext(ToolContext toolContext) {
+    private String resolveAuthorizationHeader(ToolContext toolContext) {
         if (toolContext == null || toolContext.getContext() == null) {
             return null;
         }
 
-        Map<String, Object> contextMap = toolContext.getContext();
-        String rawAuth = findAuthorizationValue(contextMap);
-
-        if (rawAuth == null || rawAuth.isBlank()) {
+        Object rawAuth = toolContext.getContext().get(HttpHeaderTransportContextExtractor.AUTH_HEADER_KEY);
+        if (rawAuth == null) {
             return null;
         }
 
-        String trimmed = rawAuth.trim();
+        String trimmed = rawAuth.toString().trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+
         return trimmed.regionMatches(true, 0, "Bearer ", 0, 7)
             ? trimmed
             : "Bearer " + trimmed;
-    }
-
-    private String findAuthorizationValue(Map<?, ?> map) {
-        for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (entry.getKey() == null || entry.getValue() == null) {
-                continue;
-            }
-            String key = entry.getKey().toString();
-            Object value = entry.getValue();
-
-            if (key.equalsIgnoreCase(HttpHeaders.AUTHORIZATION) || key.equalsIgnoreCase("authorizationToken")) {
-                return value.toString();
-            }
-
-            // Check nested maps (e.g., if harness puts HTTP headers under a "headers" key)
-            if (value instanceof Map<?, ?> nestedMap) {
-                String nestedAuth = findAuthorizationValue(nestedMap);
-                if (nestedAuth != null) {
-                    return nestedAuth;
-                }
-            }
-        }
-        return null;
     }
 }
