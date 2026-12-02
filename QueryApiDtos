@@ -1,0 +1,10 @@
+package com.wealth.ai.dto;
+
+public final class QueryApiDtos {
+
+    public record SqlApiRequest(
+        String query,
+        String faId,
+        int limit
+    ) {}
+}
