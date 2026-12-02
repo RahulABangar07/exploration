@@ -1,0 +1,94 @@
+package com.wealth.ai.config;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import java.io.File;
+import java.util.List;
+import java.util.Map;
+
+@Configuration
+public class MetadataStoreConfig {
+
+    private static final Logger log = LoggerFactory.getLogger(MetadataStoreConfig.class);
+    private static final String VECTOR_STORE_FILE = "wealth_schema_vectors.json";
+
+    @Bean
+    public VectorStore vectorStore(EmbeddingModel embeddingModel) {
+        SimpleVectorStore store = SimpleVectorStore.builder(embeddingModel).build();
+        File file = new File(VECTOR_STORE_FILE);
+        if (file.exists()) {
+            store.load(file);
+            log.info("Loaded existing schema embeddings from {}", VECTOR_STORE_FILE);
+        }
+        return store;
+    }
+
+    @Bean
+    public CommandLineRunner indexSchemaMetadata(VectorStore vectorStore) {
+        return args -> {
+            File file = new File(VECTOR_STORE_FILE);
+            if (file.exists()) {
+                return;
+            }
+
+            List<Document> schemaDocuments = List.of(
+                new Document(
+                    "table_client_holdings",
+                    """
+                    Table: client_holdings
+                    Description: Stores security holdings and portfolio allocation percentages per client.
+                    Columns:
+                    - client_id (VARCHAR): Unique identifier for the client.
+                    - fa_id (VARCHAR): Financial Advisor ID managing the client.
+                    - ticker (VARCHAR): Security ticker symbol (e.g., 'AAPL', 'MSFT', 'TSLA'). Note: Private companies like SpaceX may be stored under ticker 'SPACEX' or security_name.
+                    - security_name (VARCHAR): Full name of the asset (e.g., 'Apple Inc.', 'Space Exploration Technologies Corp').
+                    - asset_class (VARCHAR): Domain values: ['EQUITY', 'FIXED_INCOME', 'PRIVATE_EQUITY', 'CASH', 'ALTERNATIVES'].
+                    - allocation_pct (DECIMAL): Percentage of total portfolio held in this asset (0.00 to 100.00). Example: 40% is represented as 40.0.
+                    """,
+                    Map.of("table", "client_holdings")
+                ),
+                new Document(
+                    "table_client_insights",
+                    """
+                    Table: client_insights
+                    Description: Stores actionable wealth management alerts and insights generated for clients.
+                    Columns:
+                    - insight_id (VARCHAR): Primary key.
+                    - client_id (VARCHAR): Foreign key to client_holdings and fa_profile.
+                    - insight_category (VARCHAR): Domain values: ['CASH_MANAGEMENT', 'CONCENTRATION_RISK', 'TAX_LOSS_HARVESTING', 'REBALANCING'].
+                    - insight_type (VARCHAR): Domain values: ['BROKERAGE_CASH', 'EXCESS_CHECKING', 'SINGLE_STOCK_CONCENTRATION', 'UPCOMING_RMD'].
+                    - status (VARCHAR): Domain values: ['ACTIVE', 'DISMISSED', 'ACTIONED']. Default filter should be status = 'ACTIVE' unless specified otherwise.
+                    """,
+                    Map.of("table", "client_insights")
+                ),
+                new Document(
+                    "table_fa_profile",
+                    """
+                    Table: fa_profile
+                    Description: Financial Advisor metadata and client mapping.
+                    Columns:
+                    - fa_id (VARCHAR): Primary key.
+                    - client_id (VARCHAR): Client assigned to the FA.
+                    - fa_region (VARCHAR): Domain values: ['NORTHEAST', 'WEST', 'MIDWEST', 'SOUTH'].
+                    - advisor_tier (VARCHAR): Domain values: ['PRIVATE_WEALTH', 'CORE', 'EMERGING'].
+                    """,
+                    Map.of("table", "fa_profile")
+                )
+            );
+
+            vectorStore.add(schemaDocuments);
+            if (vectorStore instanceof SimpleVectorStore simpleStore) {
+                simpleStore.save(file);
+            }
+            log.info("Indexed {} schema & domain metadata documents.", schemaDocuments.size());
+        };
+    }
+}
