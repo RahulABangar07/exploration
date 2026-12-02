@@ -1,0 +1,30 @@
+package com.wealth.ai.security;
+
+import io.modelcontextprotocol.common.McpTransportContext;
+import io.modelcontextprotocol.server.McpTransportContextExtractor;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.stereotype.Component;
+
+import java.util.HashMap;
+import java.util.Map;
+
+@Component
+public class HttpHeaderTransportContextExtractor implements McpTransportContextExtractor<HttpServletRequest> {
+
+    public static final String AUTH_HEADER_KEY = HttpHeaders.AUTHORIZATION;
+
+    @Override
+    public McpTransportContext extract(HttpServletRequest request) {
+        Map<String, Object> contextData = new HashMap<>();
+
+        String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+        if (authHeader != null && !authHeader.isBlank()) {
+            contextData.put(AUTH_HEADER_KEY, authHeader);
+        }
+
+        return contextData.isEmpty()
+            ? McpTransportContext.EMPTY
+            : McpTransportContext.create(contextData);
+    }
+}
