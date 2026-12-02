@@ -1,18 +1,88 @@
 package com.wealth.ai.config;
 
+import com.wealth.ai.security.HttpHeaderTransportContextExtractor;
 import com.wealth.ai.service.WealthSqlMcpService;
+import io.modelcontextprotocol.common.McpTransportContext;
+import io.modelcontextprotocol.server.McpSyncServerExchange;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.mcp.McpToolUtils;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
+import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.ai.tool.metadata.ToolMetadata;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 @Configuration
 public class McpServerConfig {
 
     @Bean
     public ToolCallbackProvider wealthToolsProvider(WealthSqlMcpService wealthSqlMcpService) {
-        return MethodToolCallbackProvider.builder()
+        ToolCallbackProvider delegateProvider = MethodToolCallbackProvider.builder()
             .toolObjects(wealthSqlMcpService)
             .build();
+
+        // Wrap each ToolCallback to bridge McpTransportContext -> ToolContext
+        ToolCallback[] bridgedCallbacks = Arrays.stream(delegateProvider.getToolCallbacks())
+            .map(TransportContextBridgingToolCallback::new)
+            .toArray(ToolCallback[]::new);
+
+        return () -> bridgedCallbacks;
+    }
+
+    /**
+     * Decorator that extracts headers stored in McpTransportContext (via McpSyncServerExchange)
+     * and copies them directly into Spring AI's ToolContext map before invoking the tool.
+     */
+    private static class TransportContextBridgingToolCallback implements ToolCallback {
+
+        private final ToolCallback delegate;
+
+        private TransportContextBridgingToolCallback(ToolCallback delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ToolDefinition getToolDefinition() {
+            return delegate.getToolDefinition();
+        }
+
+        @Override
+        public ToolMetadata getToolMetadata() {
+            return delegate.getToolMetadata();
+        }
+
+        @Override
+        public String call(String toolInput) {
+            return delegate.call(toolInput);
+        }
+
+        @Override
+        public String call(String toolInput, ToolContext toolContext) {
+            Map<String, Object> enrichedContext = new HashMap<>();
+
+            if (toolContext != null && toolContext.getContext() != null) {
+                enrichedContext.putAll(toolContext.getContext());
+
+                // Extract McpSyncServerExchange placed by Spring AI MCP Server
+                Object exchangeObj = toolContext.getContext().get(McpToolUtils.EXCHANGE_KEY);
+                if (exchangeObj instanceof McpSyncServerExchange exchange) {
+                    McpTransportContext transportContext = exchange.transportContext();
+                    if (transportContext != null) {
+                        Object authHeader = transportContext.get(HttpHeaderTransportContextExtractor.AUTH_HEADER_KEY);
+                        if (authHeader != null) {
+                            enrichedContext.put(HttpHeaderTransportContextExtractor.AUTH_HEADER_KEY, authHeader);
+                        }
+                    }
+                }
+            }
+
+            return delegate.call(toolInput, new ToolContext(enrichedContext));
+        }
     }
 }
