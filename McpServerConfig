@@ -1,0 +1,18 @@
+package com.wealth.ai.config;
+
+import com.wealth.ai.service.WealthSqlMcpService;
+import org.springframework.ai.tool.ToolCallbackProvider;
+import org.springframework.ai.tool.method.MethodToolCallbackProvider;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class McpServerConfig {
+
+    @Bean
+    public ToolCallbackProvider wealthToolsProvider(WealthSqlMcpService wealthSqlMcpService) {
+        return MethodToolCallbackProvider.builder()
+            .toolObjects(wealthSqlMcpService)
+            .build();
+    }
+}
