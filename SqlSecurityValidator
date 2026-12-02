@@ -1,0 +1,47 @@
+package com.wealth.ai.security;
+
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+import java.util.regex.Pattern;
+
+@Component
+public class SqlSecurityValidator {
+
+    private static final List<String> FORBIDDEN_KEYWORDS = List.of(
+        "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "TRUNCATE",
+        "GRANT", "REVOKE", "EXEC", "EXECUTE", "MERGE", "CALL", "CREATE"
+    );
+
+    public boolean isSafeReadOnlySql(String sql) {
+        if (sql == null || sql.isBlank()) {
+            return false;
+        }
+
+        String cleaned = sql
+            .replaceAll("--.*", "")
+            .replaceAll("/\\*[\\s\\S]*?\\*/", "")
+            .trim()
+            .toUpperCase();
+
+        if (!cleaned.startsWith("SELECT") && !cleaned.startsWith("WITH")) {
+            return false;
+        }
+
+        String withoutTrailingSemicolon = cleaned.endsWith(";")
+            ? cleaned.substring(0, cleaned.length() - 1)
+            : cleaned;
+        if (withoutTrailingSemicolon.contains(";")) {
+            return false;
+        }
+
+        for (String keyword : FORBIDDEN_KEYWORDS) {
+            Pattern pattern = Pattern.compile("\\b" + keyword + "\\b");
+            if (pattern.matcher(withoutTrailingSemicolon).find()) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
